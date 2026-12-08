@@ -88,9 +88,11 @@ function Mail_Options(){
         while($Email -eq ""){
             $Email = Read-Host -Prompt "`nINSERT YOUR EMAIL ADDRESS`n`n[#MR.HOLMES#]-->"
         }
-        $Password = Read-Host -Prompt "`nINSERT YOUR EMAIL PASSWORD`n`n[#MR.HOLMES#]-->"
+        $SecurePassword = Read-Host -Prompt "`nINSERT YOUR EMAIL PASSWORD`n`n[#MR.HOLMES#]-->" -AsSecureString
+        $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword))
         while($Password -eq ""){
-            $Password = Read-Host -Prompt "`nINSERT YOUR EMAIL PASSWORD`n`n[#MR.HOLMES#]-->"
+            $SecurePassword = Read-Host -Prompt "`nINSERT YOUR EMAIL PASSWORD`n`n[#MR.HOLMES#]-->" -AsSecureString
+        $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword))
         }
         $Destination = Read-Host -Prompt "`nINSERT YOUR DESTINATION EMAIL`n`n[#MR.HOLMES#]-->"
         while($Destination -eq ""){
@@ -173,11 +175,11 @@ function Options(){
             "Users":[
                 {
                 "Username": "Admin",
-                "Password": "Qwerty123"
+                "Password": ""
                 }
             ]
         }' | Out-File -FilePath .\GUI\Credentials\Users.json -Encoding Ascii
-        Write-Host "`nYOUR DEFAULT CREDENTIALS ARE:`nUSERNAME: Admin`nPASSWORD: Qwerty123"
+        Write-Host "`nCreate the first administrator through the secured setup process; no default password is installed."
     }
     elseif ($Access -eq "False") {
         '{
@@ -292,7 +294,7 @@ function AutoInstaller(){
     "port= none" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
     "" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
     "[Settings]" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
-    "password= Holmes" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
+    "password= DISABLED_USE_MANUAL_REVIEWED_UPDATE" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
     "api_key= None" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
     "proxy_list= Proxies/Proxy_list.txt" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
     "useragent_list= Useragents/Useragent.txt" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
@@ -302,7 +304,7 @@ function AutoInstaller(){
     "date_format= eu" | Out-File -FilePath .\Configuration\Configuration.ini -Append -Encoding Ascii
     Write-Host "EMAIL-SERVER:DISABLED`n";
     Write-Host "SHOW-LOGS:FALSE`n";
-    Write-Host "`UPDATE-PASSWORD:Holmes`n";
+    Write-Host "`UPDATE-PASSWORD:DISABLED`n";
     Write-Host "API-KEY:None`n";
     Write-Host "PROXIES:DEFAULT`n";
     Write-Host "CLI-LANGUAGE:ENGLISH`n";
