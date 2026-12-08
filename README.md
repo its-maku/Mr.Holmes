@@ -211,8 +211,9 @@ edit Language.json
 <br>
 
 # DEFAULT USERNAME AND PASSWORD:
-    Username:Admin
-    Password:Qwerty123
+
+No default credentials are provided.
+Create a secure administrator account during initial setup.
 
 <br>
 
