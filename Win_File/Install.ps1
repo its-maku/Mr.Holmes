@@ -7,21 +7,48 @@
 $ErrorActionPreference = "Stop"
 
 # ------------------------------------------------------------
-# PATHS AND BASIC FUNCTIONS
+# PATHS
 # ------------------------------------------------------------
 
 $RootPath = Split-Path -Parent $PSScriptRoot
 $ConfigPath = Join-Path $RootPath "Configuration\Configuration.ini"
 
+# ------------------------------------------------------------
+# FILE FUNCTIONS
+# ------------------------------------------------------------
+
 function Write-Utf8File {
     param(
-        [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][string]$Content
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Content
     )
+
+    $Directory = Split-Path -Parent $Path
+
+    if (-not (Test-Path -LiteralPath $Directory)) {
+        New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+    }
 
     $Encoding = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($Path, $Content, $Encoding)
 }
+
+function Write-JsonFile {
+    param(
+        [string]$Path,
+        [object]$Data
+    )
+
+    $Json = $Data | ConvertTo-Json -Depth 10
+    Write-Utf8File -Path $Path -Content $Json
+}
+
+# ------------------------------------------------------------
+# INPUT FUNCTIONS
+# ------------------------------------------------------------
 
 function Read-Required {
     param([string]$Prompt)
@@ -41,6 +68,7 @@ function Read-Choice {
 
     do {
         $Value = (Read-Host $Prompt).Trim()
+
         if ($Allowed -contains $Value) {
             return $Value
         }
@@ -66,6 +94,10 @@ function Read-PlainPassword {
     }
 }
 
+# ------------------------------------------------------------
+# PROJECT FOLDERS
+# ------------------------------------------------------------
+
 function Ensure-ProjectFolders {
     $Folders = @(
         "Configuration",
@@ -84,6 +116,10 @@ function Ensure-ProjectFolders {
     }
 }
 
+# ------------------------------------------------------------
+# BANNER
+# ------------------------------------------------------------
+
 function Banner {
     Clear-Host
 
@@ -98,8 +134,14 @@ function Banner {
 }
 
 # ------------------------------------------------------------
-# INSTALL DEPENDENCIES
+# WINGET
 # ------------------------------------------------------------
+
+function Test-Winget {
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        throw "winget was not found. Install Microsoft App Installer first."
+    }
+}
 
 function Install-Package {
     param(
@@ -109,24 +151,45 @@ function Install-Package {
 
     Write-Host "`nInstalling $DisplayName..." -ForegroundColor Cyan
 
-    & winget install --id $PackageId --exact `
+    & winget install `
+        --id $PackageId `
+        --exact `
         --accept-source-agreements `
         --accept-package-agreements `
         --disable-interactivity
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "Installation failed: $DisplayName. winget exit code: $LASTEXITCODE"
+    $ExitCode = $LASTEXITCODE
+
+    if ($ExitCode -ne 0) {
+        throw "Failed to install $DisplayName. Exit code: $ExitCode"
     }
+
+    Write-Host "$DisplayName installed successfully." -ForegroundColor Green
 }
 
 function Packet_Installer {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "winget was not found. Install or update Microsoft App Installer first."
-    }
+    Test-Winget
 
-    Install-Package -PackageId "Python.Python.3" -DisplayName "Python 3"
-    Install-Package -PackageId "ApacheFriends.Xampp.8.2" -DisplayName "XAMPP"
+    Install-Package `
+        -PackageId "Python.Python.3" `
+        -DisplayName "Python 3"
+
+    # Check XAMPP before attempting installation.
+    $XamppPath = "C:\xampp"
+
+    if (Test-Path -LiteralPath $XamppPath) {
+        Write-Host "XAMPP directory already exists. Skipping installation." -ForegroundColor Yellow
+    }
+    else {
+        Install-Package `
+            -PackageId "ApacheFriends.Xampp.8.2" `
+            -DisplayName "XAMPP"
+    }
 }
+
+# ------------------------------------------------------------
+# PYTHON REQUIREMENTS
+# ------------------------------------------------------------
 
 function Install-PythonRequirements {
     Write-Host "`nInstalling Python requirements..." -ForegroundColor Cyan
@@ -134,34 +197,31 @@ function Install-PythonRequirements {
     $Requirements = Join-Path $RootPath "requirements.txt"
 
     if (-not (Test-Path -LiteralPath $Requirements)) {
-        Write-Host "requirements.txt was not found. Skipping pip installation." -ForegroundColor Yellow
-        return
+        throw "requirements.txt was not found: $Requirements"
     }
 
     $Py = Get-Command py -ErrorAction SilentlyContinue
     $Python = Get-Command python -ErrorAction SilentlyContinue
 
     if ($Py) {
-        & $Py.Source -3 -m pip install --upgrade pip
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not update pip."
-        }
-
-        & $Py.Source -3 -m pip install -r $Requirements
+        $PythonCommand = $Py.Source
+        $PythonArguments = @("-3", "-m")
     }
     elseif ($Python) {
-        & $Python.Source -m pip install --upgrade pip
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not update pip."
-        }
-
-        & $Python.Source -m pip install -r $Requirements
+        $PythonCommand = $Python.Source
+        $PythonArguments = @("-m")
     }
     else {
-        throw "Python was not found. Restart PowerShell after installing Python and try again."
+        throw "Python was not found. Restart PowerShell after installation."
     }
+
+    & $PythonCommand @PythonArguments pip install --upgrade pip
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not update pip."
+    }
+
+    & $PythonCommand @PythonArguments pip install -r $Requirements
 
     if ($LASTEXITCODE -ne 0) {
         throw "Python requirements installation failed."
@@ -185,15 +245,13 @@ function Preferences {
         "3" { "French" }
     }
 
-    $LanguageJson = @{
-        Language = @{
-            Preference = $Language
-        }
-    } | ConvertTo-Json -Depth 5
-
-    Write-Utf8File `
+    Write-JsonFile `
         -Path (Join-Path $RootPath "GUI\Language\Language.json") `
-        -Content $LanguageJson
+        -Data @{
+            Language = @{
+                Preference = $Language
+            }
+        }
 
     Write-Host "GUI-LANGUAGE: $Language"
 
@@ -207,15 +265,13 @@ function Preferences {
         "3" { "High-Contrast" }
     }
 
-    $ThemeJson = @{
-        Color = @{
-            Background = $Theme
-        }
-    } | ConvertTo-Json -Depth 5
-
-    Write-Utf8File `
+    Write-JsonFile `
         -Path (Join-Path $RootPath "GUI\Theme\Mode.json") `
-        -Content $ThemeJson
+        -Data @{
+            Color = @{
+                Background = $Theme
+            }
+        }
 
     Write-Host "GUI-THEME: $Theme"
 }
@@ -232,11 +288,10 @@ function Mail_Options {
     if ($Choice -eq "1") {
         $script:Status = "Enabled"
         $script:Email = Read-Required "INSERT YOUR EMAIL ADDRESS"
-        $script:Password = Read-PlainPassword "INSERT YOUR EMAIL PASSWORD"
 
-        while ([string]::IsNullOrWhiteSpace($script:Password)) {
+        do {
             $script:Password = Read-PlainPassword "INSERT YOUR EMAIL PASSWORD"
-        }
+        } while ([string]::IsNullOrWhiteSpace($script:Password))
 
         $script:Destination = Read-Required "INSERT YOUR DESTINATION EMAIL"
         $script:Server = Read-Required "INSERT YOUR SMTP SERVER"
@@ -260,27 +315,28 @@ function Mail_Options {
 }
 
 # ------------------------------------------------------------
-# MANUAL INSTALLATION SETTINGS
+# MANUAL SETTINGS
 # ------------------------------------------------------------
 
 function Options {
-    $script:Update_Password = Read-PlainPassword "INSERT YOUR UPDATE PASSWORD"
-
-    while ([string]::IsNullOrWhiteSpace($script:Update_Password)) {
+    do {
         $script:Update_Password = Read-PlainPassword "INSERT YOUR UPDATE PASSWORD"
-    }
+    } while ([string]::IsNullOrWhiteSpace($script:Update_Password))
 
     $script:Api = Read-Host "INSERT YOUR WHOIS API KEY (LEAVE EMPTY IF YOU DO NOT HAVE ONE)"
+
     if ([string]::IsNullOrWhiteSpace($script:Api)) {
         $script:Api = "None"
     }
 
     $script:Proxy_List = Read-Host "INSERT YOUR PROXY LIST (LEAVE EMPTY FOR DEFAULT)"
+
     if ([string]::IsNullOrWhiteSpace($script:Proxy_List)) {
         $script:Proxy_List = "Proxies/Proxy_list.txt"
     }
 
     $script:Useragent_List = Read-Host "INSERT YOUR USERAGENT LIST (LEAVE EMPTY FOR DEFAULT)"
+
     if ([string]::IsNullOrWhiteSpace($script:Useragent_List)) {
         $script:Useragent_List = "Useragents/Useragent.txt"
     }
@@ -308,7 +364,7 @@ function Options {
             Database = @{
                 Status = "Active"
             }
-        } | ConvertTo-Json -Depth 5
+        }
 
         $UsersJson = @{
             Users = @(
@@ -317,7 +373,7 @@ function Options {
                     Password = ""
                 }
             )
-        } | ConvertTo-Json -Depth 5
+        }
 
         Write-Host "`nNo default password is installed. Create the administrator through the application's setup process." -ForegroundColor Yellow
     }
@@ -328,7 +384,7 @@ function Options {
             Database = @{
                 Status = "Deactive"
             }
-        } | ConvertTo-Json -Depth 5
+        }
 
         $UsersJson = @{
             Users = @(
@@ -337,16 +393,16 @@ function Options {
                     Password = "None"
                 }
             )
-        } | ConvertTo-Json -Depth 5
+        }
     }
 
-    Write-Utf8File `
+    Write-JsonFile `
         -Path (Join-Path $RootPath "GUI\Credentials\Login.json") `
-        -Content $LoginJson
+        -Data $LoginJson
 
-    Write-Utf8File `
+    Write-JsonFile `
         -Path (Join-Path $RootPath "GUI\Credentials\Users.json") `
-        -Content $UsersJson
+        -Data $UsersJson
 
     $LangChoice = Read-Choice `
         -Prompt "`nSELECT YOUR CLI LANGUAGE`n(1) ENGLISH`n(2) ITALIANO`n(3) FRANCAIS" `
@@ -369,12 +425,11 @@ function Options {
     }
 
     Preferences
-
     Write-Configuration
 }
 
 # ------------------------------------------------------------
-# CONFIGURATION FILE
+# CONFIGURATION
 # ------------------------------------------------------------
 
 function Write-Configuration {
@@ -402,7 +457,9 @@ function Write-Configuration {
         "path= $RootPath"
     )
 
-    Write-Utf8File -Path $ConfigPath -Content ($Lines -join [Environment]::NewLine)
+    Write-Utf8File `
+        -Path $ConfigPath `
+        -Content ($Lines -join [Environment]::NewLine)
 }
 
 # ------------------------------------------------------------
@@ -414,48 +471,51 @@ function AutoInstaller {
 
     Packet_Installer
 
-    $LoginJson = @{
-        Database = @{
-            Status = "Deactive"
-        }
-    } | ConvertTo-Json -Depth 5
-
-    $UsersJson = @{
-        Users = @(
-            @{
-                Username = "None"
-                Password = "None"
+    Write-JsonFile `
+        -Path (Join-Path $RootPath "GUI\Credentials\Login.json") `
+        -Data @{
+            Database = @{
+                Status = "Deactive"
             }
-        )
-    } | ConvertTo-Json -Depth 5
-
-    $LanguageJson = @{
-        Language = @{
-            Preference = "English"
         }
-    } | ConvertTo-Json -Depth 5
 
-    $ThemeJson = @{
-        Color = @{
-            Background = "Light"
+    Write-JsonFile `
+        -Path (Join-Path $RootPath "GUI\Credentials\Users.json") `
+        -Data @{
+            Users = @(
+                @{
+                    Username = "None"
+                    Password = "None"
+                }
+            )
         }
-    } | ConvertTo-Json -Depth 5
 
-    Write-Utf8File (Join-Path $RootPath "GUI\Credentials\Login.json") $LoginJson
-    Write-Utf8File (Join-Path $RootPath "GUI\Credentials\Users.json") $UsersJson
-    Write-Utf8File (Join-Path $RootPath "GUI\Language\Language.json") $LanguageJson
-    Write-Utf8File (Join-Path $RootPath "GUI\Theme\Mode.json") $ThemeJson
+    Write-JsonFile `
+        -Path (Join-Path $RootPath "GUI\Language\Language.json") `
+        -Data @{
+            Language = @{
+                Preference = "English"
+            }
+        }
+
+    Write-JsonFile `
+        -Path (Join-Path $RootPath "GUI\Theme\Mode.json") `
+        -Data @{
+            Color = @{
+                Background = "Light"
+            }
+        }
 
     $script:Status = "Disabled"
-    $script:Email = "none"
-    $script:Password = "none"
-    $script:Destination = "none"
-    $script:Server = "none"
-    $script:Port = "none"
+    $script:Email = "None"
+    $script:Password = "None"
+    $script:Destination = "None"
+    $script:Server = "None"
+    $script:Port = "None"
 
-    # Automatic mode keeps update functionality disabled until
-    # the user configures a real update password manually.
+    # Update functionality remains disabled until configured manually.
     $script:Update_Password = "DISABLED_USE_MANUAL_REVIEWED_UPDATE"
+
     $script:Api = "None"
     $script:Proxy_List = "Proxies/Proxy_list.txt"
     $script:Useragent_List = "Useragents/Useragent.txt"
@@ -490,7 +550,7 @@ function Installer {
 
     if ($Decision -eq "2") {
         Write-Host "Installation cancelled." -ForegroundColor Yellow
-        return
+        return $false
     }
 
     $Mode = Read-Choice `
@@ -508,13 +568,14 @@ function Installer {
 
     Install-PythonRequirements
 
-    # Preserve the behavior of Req.cmd.
     $DisplayFile = Join-Path $RootPath "Display\Display.txt"
     Write-Utf8File -Path $DisplayFile -Content "Desktop"
 
     Write-Host "`nINSTALLATION COMPLETED." -ForegroundColor Green
     Write-Host "Project directory: $RootPath"
     Write-Host "Configuration: $ConfigPath"
+
+    return $true
 }
 
 # ------------------------------------------------------------
@@ -526,7 +587,12 @@ try {
     Set-Location -LiteralPath $RootPath
 
     Banner
-    Installer
+
+    $Completed = Installer
+
+    if (-not $Completed) {
+        exit 0
+    }
 }
 catch {
     Write-Host "`nINSTALLATION ERROR:" -ForegroundColor Red
