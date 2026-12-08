@@ -1,3 +1,4 @@
+<?php require_once __DIR__ . '/../Actions/Security.php'; mr_require_login(); ?>
 <!--ORIGINAL CREATOR: Luca Garofalo (Lucksi)
 AUTHOR: Luca Garofalo (Lucksi)
 Copyright (C) 2023 Lucksi <lukege287@gmail.com>
@@ -16,14 +17,7 @@ License: GNU General Public License v3.0-->
         <script src = "../Script/Graph/Params.js"></script>
         <script src = "../Script/Graph/Display.js"></script>
         <?php
-            $exception = "/firefox/i";
-            $browser = $_SERVER["HTTP_USER_AGENT"];
-            if(preg_match($exception,$browser)){
-        
-            }
-            else{
-                require("../Actions/Session_Checker.php");
-            }
+            require_once("../Actions/Session_Checker.php");
             require_once("../Actions/Theme_Controller.php");
             $File_Name = "Schema.css";
             Body_Theme($File_Name);
@@ -91,6 +85,7 @@ License: GNU General Public License v3.0-->
             <?php require_once("../Actions/Theme_Controller.php");Image();?>
             <div id = "Options">
                 <form action = "" method = "POST">
+<input type="hidden" name="csrf_token" value="<?php echo mr_h(mr_csrf_token()); ?>">
                     <input type = "text" id = "bar1" name = "bar" class = "bar" placeholder = "Insert filename2" autocomplete = "off">
                     <button  width="fit-content" id = "But" name = "Button"  type = "submit">Open</button>
                 </form>  

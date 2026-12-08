@@ -1,3 +1,4 @@
+<?php require_once __DIR__ . '/../Actions/Security.php'; ?>
 <!--ORIGINAL CREATOR: Luca Garofalo (Lucksi)
 AUTHOR: Luca Garofalo (Lucksi)
 Copyright (C) 2021-2023 Lucksi <lukege287@gmail.com>
@@ -45,6 +46,7 @@ License: GNU General Public License v3.0-->
         <center>
         <div class = "Container">
             <form action = "../Actions/Credentials_Controller.php" method = "POST">
+                <input type="hidden" name="csrf_token" value="<?php echo mr_h(mr_csrf_token()); ?>">
                 <p id = "Const">LOGIN</p>
                 <p id = "Const">USERNAME</p>
                 <input type = "text" placeholder = "Username..."  name = "username" autocomplete = "off">
