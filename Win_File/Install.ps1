@@ -4,20 +4,29 @@
 # Copyright (C) 2021-2023 Lucksi
 # License: GNU General Public License v3.0
 
+# Mr.Holmes Windows Installer
+# Requires Windows PowerShell 5.1 or newer.
+
 $ErrorActionPreference = "Stop"
 
-# ------------------------------------------------------------
-# PATHS
-# ------------------------------------------------------------
-
+# Always work from the project root.
 $RootPath = Split-Path -Parent $PSScriptRoot
+
+if (-not $RootPath -or -not (Test-Path $RootPath)) {
+    Write-Host "[ERROR] Cannot find the project folder." -ForegroundColor Red
+    exit 1
+}
+
+Set-Location -LiteralPath $RootPath
+
 $ConfigPath = Join-Path $RootPath "Configuration\Configuration.ini"
+$RequirementsPath = Join-Path $RootPath "requirements.txt"
 
-# ------------------------------------------------------------
-# FILE FUNCTIONS
-# ------------------------------------------------------------
+# --------------------------------------------------
+# FILE HELPERS
+# --------------------------------------------------
 
-function Write-Utf8File {
+function Write-TextFile {
     param(
         [Parameter(Mandatory = $true)]
         [string]$Path,
@@ -28,12 +37,17 @@ function Write-Utf8File {
 
     $Directory = Split-Path -Parent $Path
 
-    if (-not (Test-Path -LiteralPath $Directory)) {
+    if (-not (Test-Path $Directory)) {
         New-Item -ItemType Directory -Path $Directory -Force | Out-Null
     }
 
     $Encoding = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($Path, $Content, $Encoding)
+
+    [System.IO.File]::WriteAllText(
+        $Path,
+        $Content,
+        $Encoding
+    )
 }
 
 function Write-JsonFile {
@@ -42,23 +56,31 @@ function Write-JsonFile {
         [object]$Data
     )
 
-    $Json = $Data | ConvertTo-Json -Depth 10
-    Write-Utf8File -Path $Path -Content $Json
+    $Json = ConvertTo-Json -InputObject $Data -Depth 10
+    Write-TextFile -Path $Path -Content $Json
 }
 
-# ------------------------------------------------------------
-# INPUT FUNCTIONS
-# ------------------------------------------------------------
+function Ensure-ProjectFolders {
+    $Folders = @(
+        "Configuration",
+        "Display",
+        "GUI\Language",
+        "GUI\Theme",
+        "GUI\Credentials"
+    )
 
-function Read-Required {
-    param([string]$Prompt)
+    foreach ($Folder in $Folders) {
+        $FullPath = Join-Path $RootPath $Folder
 
-    do {
-        $Value = Read-Host $Prompt
-    } while ([string]::IsNullOrWhiteSpace($Value))
-
-    return $Value.Trim()
+        if (-not (Test-Path $FullPath)) {
+            New-Item -ItemType Directory -Path $FullPath -Force | Out-Null
+        }
+    }
 }
+
+# --------------------------------------------------
+# INPUT HELPERS
+# --------------------------------------------------
 
 function Read-Choice {
     param(
@@ -66,162 +88,166 @@ function Read-Choice {
         [string[]]$Allowed
     )
 
-    do {
-        $Value = (Read-Host $Prompt).Trim()
+    while ($true) {
+        $Value = Read-Host $Prompt
 
         if ($Allowed -contains $Value) {
             return $Value
         }
 
         Write-Host "Invalid choice. Try again." -ForegroundColor Yellow
-    } while ($true)
+    }
 }
 
-function Read-PlainPassword {
+function Read-Required {
     param([string]$Prompt)
 
-    $Secure = Read-Host -Prompt $Prompt -AsSecureString
-    $Pointer = [IntPtr]::Zero
+    while ($true) {
+        $Value = Read-Host $Prompt
 
-    try {
-        $Pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
-        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($Pointer)
-    }
-    finally {
-        if ($Pointer -ne [IntPtr]::Zero) {
-            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Pointer)
+        if (-not [string]::IsNullOrWhiteSpace($Value)) {
+            return $Value.Trim()
         }
+
+        Write-Host "This field cannot be empty." -ForegroundColor Yellow
     }
 }
 
-# ------------------------------------------------------------
-# PROJECT FOLDERS
-# ------------------------------------------------------------
-
-function Ensure-ProjectFolders {
-    $Folders = @(
-        "Configuration",
-        "GUI\Credentials",
-        "GUI\Language",
-        "GUI\Theme",
-        "Display"
+function Read-Optional {
+    param(
+        [string]$Prompt,
+        [string]$Default
     )
 
-    foreach ($Folder in $Folders) {
-        $Path = Join-Path $RootPath $Folder
+    $Value = Read-Host $Prompt
 
-        if (-not (Test-Path -LiteralPath $Path)) {
-            New-Item -ItemType Directory -Path $Path -Force | Out-Null
-        }
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $Default
+    }
+
+    return $Value.Trim()
+}
+
+function Read-Secret {
+    param([string]$Prompt)
+
+    $SecureValue = Read-Host $Prompt -AsSecureString
+
+    $Pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR(
+        $SecureValue
+    )
+
+    try {
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+            $Pointer
+        )
+    }
+    finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Pointer)
     }
 }
 
-# ------------------------------------------------------------
-# BANNER
-# ------------------------------------------------------------
+# --------------------------------------------------
+# DISPLAY
+# --------------------------------------------------
 
 function Banner {
     Clear-Host
 
     $BannerPath = Join-Path $RootPath "Banners\Banner6.txt"
 
-    if (Test-Path -LiteralPath $BannerPath) {
+    if (Test-Path $BannerPath) {
         Get-Content -LiteralPath $BannerPath
     }
     else {
-        Write-Host "MR.HOLMES INSTALLER" -ForegroundColor Cyan
+        Write-Host "Mr.Holmes Installation Manager" -ForegroundColor Green
     }
 }
 
-# ------------------------------------------------------------
-# WINGET
-# ------------------------------------------------------------
+# --------------------------------------------------
+# SOFTWARE INSTALLATION
+# --------------------------------------------------
 
-function Test-Winget {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "winget was not found. Install Microsoft App Installer first."
-    }
-}
-
-function Install-Package {
+function Install-WingetPackage {
     param(
         [string]$PackageId,
         [string]$DisplayName
     )
 
-    Write-Host "`nInstalling $DisplayName..." -ForegroundColor Cyan
+    $Winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 
-    & winget install `
-        --id $PackageId `
-        --exact `
-        --accept-source-agreements `
-        --accept-package-agreements `
-        --disable-interactivity
-
-    $ExitCode = $LASTEXITCODE
-
-    if ($ExitCode -ne 0) {
-        throw "Failed to install $DisplayName. Exit code: $ExitCode"
+    if (-not $Winget) {
+        throw "Windows Package Manager (winget) was not found. Install or update App Installer from Microsoft Store."
     }
 
-    Write-Host "$DisplayName installed successfully." -ForegroundColor Green
+    Write-Host "`nInstalling $DisplayName..." -ForegroundColor Cyan
+
+    $Process = Start-Process `
+        -FilePath $Winget.Source `
+        -ArgumentList @(
+            "install",
+            "--id",
+            $PackageId,
+            "--exact",
+            "--accept-package-agreements",
+            "--accept-source-agreements"
+        ) `
+        -Wait `
+        -PassThru
+
+    if ($Process.ExitCode -ne 0) {
+        throw "Installation failed for $DisplayName. Exit code: $($Process.ExitCode)"
+    }
+
+    Write-Host "$DisplayName installation completed." -ForegroundColor Green
 }
 
 function Packet_Installer {
-    Test-Winget
+    Write-Host "`nINSTALLING REQUIRED SOFTWARE..." -ForegroundColor Cyan
 
-    Install-Package `
+    Install-WingetPackage `
         -PackageId "Python.Python.3" `
         -DisplayName "Python 3"
 
-    # Check XAMPP before attempting installation.
-    $XamppPath = "C:\xampp"
-
-    if (Test-Path -LiteralPath $XamppPath) {
-        Write-Host "XAMPP directory already exists. Skipping installation." -ForegroundColor Yellow
-    }
-    else {
-        Install-Package `
-            -PackageId "ApacheFriends.Xampp.8.2" `
-            -DisplayName "XAMPP"
-    }
+    Install-WingetPackage `
+        -PackageId "ApacheFriends.Xampp.8.2" `
+        -DisplayName "XAMPP"
 }
 
-# ------------------------------------------------------------
-# PYTHON REQUIREMENTS
-# ------------------------------------------------------------
+function Refresh-EnvironmentPath {
+    $MachinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+
+    $env:Path = @($MachinePath, $UserPath) -join ";"
+}
 
 function Install-PythonRequirements {
-    Write-Host "`nInstalling Python requirements..." -ForegroundColor Cyan
+    Write-Host "`nINSTALLING PYTHON REQUIREMENTS..." -ForegroundColor Cyan
 
-    $Requirements = Join-Path $RootPath "requirements.txt"
-
-    if (-not (Test-Path -LiteralPath $Requirements)) {
-        throw "requirements.txt was not found: $Requirements"
+    if (-not (Test-Path $RequirementsPath)) {
+        throw "requirements.txt was not found in the project root."
     }
 
-    $Py = Get-Command py -ErrorAction SilentlyContinue
-    $Python = Get-Command python -ErrorAction SilentlyContinue
+    Refresh-EnvironmentPath
 
-    if ($Py) {
-        $PythonCommand = $Py.Source
-        $PythonArguments = @("-3", "-m")
+    $Python = Get-Command py.exe -ErrorAction SilentlyContinue
+    $UseLauncher = $true
+
+    if (-not $Python) {
+        $Python = Get-Command python.exe -ErrorAction SilentlyContinue
+        $UseLauncher = $false
     }
-    elseif ($Python) {
-        $PythonCommand = $Python.Source
-        $PythonArguments = @("-m")
+
+    if (-not $Python) {
+        throw "Python was not found. Restart PowerShell after installing Python and run the installer again."
+    }
+
+    if ($UseLauncher) {
+        & $Python.Source -3 -m pip install -r $RequirementsPath
     }
     else {
-        throw "Python was not found. Restart PowerShell after installation."
+        & $Python.Source -m pip install -r $RequirementsPath
     }
-
-    & $PythonCommand @PythonArguments pip install --upgrade pip
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not update pip."
-    }
-
-    & $PythonCommand @PythonArguments pip install -r $Requirements
 
     if ($LASTEXITCODE -ne 0) {
         throw "Python requirements installation failed."
@@ -230,14 +256,17 @@ function Install-PythonRequirements {
     Write-Host "Python requirements installed successfully." -ForegroundColor Green
 }
 
-# ------------------------------------------------------------
+# --------------------------------------------------
 # GUI PREFERENCES
-# ------------------------------------------------------------
+# --------------------------------------------------
 
 function Preferences {
-    $LanguageChoice = Read-Choice `
-        -Prompt "`nSELECT YOUR GUI DEFAULT LANGUAGE`n(1) ENGLISH`n(2) ITALIANO`n(3) FRANCAIS" `
-        -Allowed @("1", "2", "3")
+    Write-Host "`nSELECT YOUR GUI DEFAULT LANGUAGE"
+    Write-Host "(1) ENGLISH"
+    Write-Host "(2) ITALIANO"
+    Write-Host "(3) FRANCAIS"
+
+    $LanguageChoice = Read-Choice "Select language" @("1", "2", "3")
 
     $Language = switch ($LanguageChoice) {
         "1" { "English" }
@@ -253,11 +282,14 @@ function Preferences {
             }
         }
 
-    Write-Host "GUI-LANGUAGE: $Language"
+    Write-Host "`nGUI LANGUAGE: $Language" -ForegroundColor Green
 
-    $ThemeChoice = Read-Choice `
-        -Prompt "`nSELECT YOUR GUI DEFAULT THEME`n(1) LIGHT`n(2) DARK`n(3) HIGH-CONTRAST" `
-        -Allowed @("1", "2", "3")
+    Write-Host "`nSELECT YOUR GUI DEFAULT THEME"
+    Write-Host "(1) LIGHT"
+    Write-Host "(2) DARK"
+    Write-Host "(3) HIGH-CONTRAST"
+
+    $ThemeChoice = Read-Choice "Select theme" @("1", "2", "3")
 
     $Theme = switch ($ThemeChoice) {
         "1" { "Light" }
@@ -273,203 +305,233 @@ function Preferences {
             }
         }
 
-    Write-Host "GUI-THEME: $Theme"
+    Write-Host "GUI THEME: $Theme" -ForegroundColor Green
 }
 
-# ------------------------------------------------------------
+# --------------------------------------------------
 # EMAIL SETTINGS
-# ------------------------------------------------------------
+# --------------------------------------------------
 
 function Mail_Options {
-    $Choice = Read-Choice `
-        -Prompt "`nWOULD YOU LIKE TO ENABLE EMAIL OPTION? (1) YES (2) NO" `
-        -Allowed @("1", "2")
+    Write-Host "`nEMAIL CONFIGURATION"
+    Write-Host "(1) ENABLE EMAIL"
+    Write-Host "(2) DISABLE EMAIL"
 
-    if ($Choice -eq "1") {
-        $script:Status = "Enabled"
-        $script:Email = Read-Required "INSERT YOUR EMAIL ADDRESS"
+    $Choice = Read-Choice "Select option" @("1", "2")
 
-        do {
-            $script:Password = Read-PlainPassword "INSERT YOUR EMAIL PASSWORD"
-        } while ([string]::IsNullOrWhiteSpace($script:Password))
-
-        $script:Destination = Read-Required "INSERT YOUR DESTINATION EMAIL"
-        $script:Server = Read-Required "INSERT YOUR SMTP SERVER"
-
-        do {
-            $PortInput = Read-Required "INSERT YOUR SMTP SERVER PORT"
-            $PortNumber = 0
-            $ValidPort = [int]::TryParse($PortInput, [ref]$PortNumber)
-        } while (-not $ValidPort -or $PortNumber -lt 1 -or $PortNumber -gt 65535)
-
-        $script:Port = [string]$PortNumber
+    if ($Choice -eq "2") {
+        return @{
+            status      = "Disabled"
+            email       = "None"
+            password    = "None"
+            destination = "None"
+            server      = "None"
+            port        = "None"
+        }
     }
-    else {
-        $script:Status = "Disabled"
-        $script:Email = "None"
-        $script:Password = "None"
-        $script:Destination = "None"
-        $script:Server = "None"
-        $script:Port = "None"
+
+    $Email = Read-Required "Enter your email address"
+    $Password = Read-Secret "Enter your email password"
+    $Destination = Read-Required "Enter destination email"
+    $Server = Read-Required "Enter SMTP server"
+
+    while ($true) {
+        $Port = Read-Required "Enter SMTP port"
+
+        $PortNumber = 0
+
+        if (
+            [int]::TryParse($Port, [ref]$PortNumber) -and
+            $PortNumber -ge 1 -and
+            $PortNumber -le 65535
+        ) {
+            break
+        }
+
+        Write-Host "Enter a valid port from 1 to 65535." -ForegroundColor Yellow
+    }
+
+    return @{
+        status      = "Enabled"
+        email       = $Email
+        password    = $Password
+        destination = $Destination
+        server      = $Server
+        port        = $PortNumber
     }
 }
 
-# ------------------------------------------------------------
-# MANUAL SETTINGS
-# ------------------------------------------------------------
+# --------------------------------------------------
+# APPLICATION SETTINGS
+# --------------------------------------------------
 
 function Options {
-    do {
-        $script:Update_Password = Read-PlainPassword "INSERT YOUR UPDATE PASSWORD"
-    } while ([string]::IsNullOrWhiteSpace($script:Update_Password))
+    $Mail = Mail_Options
 
-    $script:Api = Read-Host "INSERT YOUR WHOIS API KEY (LEAVE EMPTY IF YOU DO NOT HAVE ONE)"
+    Write-Host "`nWHOIS API KEY"
+    $Api = Read-Optional "Enter API key (leave empty if unavailable)" "None"
 
-    if ([string]::IsNullOrWhiteSpace($script:Api)) {
-        $script:Api = "None"
-    }
+    Write-Host "`nPROXY LIST"
+    $ProxyList = Read-Optional `
+        "Enter proxy list path (leave empty for default)" `
+        "Proxies/Proxy_list.txt"
 
-    $script:Proxy_List = Read-Host "INSERT YOUR PROXY LIST (LEAVE EMPTY FOR DEFAULT)"
+    Write-Host "`nUSER AGENT LIST"
+    $UserAgentList = Read-Optional `
+        "Enter user agent list path (leave empty for default)" `
+        "Useragents/Useragent.txt"
 
-    if ([string]::IsNullOrWhiteSpace($script:Proxy_List)) {
-        $script:Proxy_List = "Proxies/Proxy_list.txt"
-    }
+    Write-Host "`nSAVE LOG SESSIONS?"
+    Write-Host "(1) YES"
+    Write-Host "(2) NO"
 
-    $script:Useragent_List = Read-Host "INSERT YOUR USERAGENT LIST (LEAVE EMPTY FOR DEFAULT)"
+    $LogsChoice = Read-Choice "Select option" @("1", "2")
+    $Logs = if ($LogsChoice -eq "1") { "True" } else { "False" }
 
-    if ([string]::IsNullOrWhiteSpace($script:Useragent_List)) {
-        $script:Useragent_List = "Useragents/Useragent.txt"
-    }
+    Write-Host "`nALLOW DATABASE ACCESS FROM OTHER DEVICES ON THE SAME NETWORK?"
+    Write-Host "(1) YES"
+    Write-Host "(2) NO"
 
-    $LogChoice = Read-Choice `
-        -Prompt "`nSAVE YOUR LOG SESSION? (1) YES (2) NO" `
-        -Allowed @("1", "2")
+    $DatabaseChoice = Read-Choice "Select option" @("1", "2")
+    $Database = if ($DatabaseChoice -eq "1") { "True" } else { "False" }
 
-    $script:Log_Session = if ($LogChoice -eq "1") { "True" } else { "False" }
+    Write-Host "`nENABLE DATABASE LOGIN CREDENTIALS?"
+    Write-Host "(1) YES"
+    Write-Host "(2) NO"
 
-    $DatabaseChoice = Read-Choice `
-        -Prompt "`nALLOW DATABASE ACCESS FROM OTHER DEVICES ON THE SAME NETWORK? (1) YES (2) NO" `
-        -Allowed @("1", "2")
-
-    $script:Token = if ($DatabaseChoice -eq "1") { "True" } else { "False" }
-
-    $AccessChoice = Read-Choice `
-        -Prompt "`nENABLE DATABASE LOGIN CREDENTIALS? (1) YES (2) NO" `
-        -Allowed @("1", "2")
+    $AccessChoice = Read-Choice "Select option" @("1", "2")
 
     if ($AccessChoice -eq "1") {
-        $script:Access = "True"
+        $Username = Read-Required "Create administrator username"
+        $Password = Read-Secret "Create administrator password"
 
-        $LoginJson = @{
-            Database = @{
-                Status = "Active"
-            }
+        if ([string]::IsNullOrWhiteSpace($Password)) {
+            throw "Administrator password cannot be empty."
         }
 
-        $UsersJson = @{
-            Users = @(
-                @{
-                    Username = "Admin"
-                    Password = ""
+        Write-JsonFile `
+            -Path (Join-Path $RootPath "GUI\Credentials\Login.json") `
+            -Data @{
+                Database = @{
+                    Status = "Active"
                 }
-            )
-        }
+            }
 
-        Write-Host "`nNo default password is installed. Create the administrator through the application's setup process." -ForegroundColor Yellow
+        Write-JsonFile `
+            -Path (Join-Path $RootPath "GUI\Credentials\Users.json") `
+            -Data @{
+                Users = @(
+                    @{
+                        Username = $Username
+                        Password = $Password
+                    }
+                )
+            }
+
+        Write-Host "Database login credentials created." -ForegroundColor Green
     }
     else {
-        $script:Access = "False"
-
-        $LoginJson = @{
-            Database = @{
-                Status = "Deactive"
-            }
-        }
-
-        $UsersJson = @{
-            Users = @(
-                @{
-                    Username = "None"
-                    Password = "None"
+        Write-JsonFile `
+            -Path (Join-Path $RootPath "GUI\Credentials\Login.json") `
+            -Data @{
+                Database = @{
+                    Status = "Deactive"
                 }
-            )
-        }
+            }
+
+        Write-JsonFile `
+            -Path (Join-Path $RootPath "GUI\Credentials\Users.json") `
+            -Data @{
+                Users = @(
+                    @{
+                        Username = "None"
+                        Password = "None"
+                    }
+                )
+            }
     }
 
-    Write-JsonFile `
-        -Path (Join-Path $RootPath "GUI\Credentials\Login.json") `
-        -Data $LoginJson
+    Write-Host "`nSELECT YOUR CLI LANGUAGE"
+    Write-Host "(1) ENGLISH"
+    Write-Host "(2) ITALIANO"
+    Write-Host "(3) FRANCAIS"
 
-    Write-JsonFile `
-        -Path (Join-Path $RootPath "GUI\Credentials\Users.json") `
-        -Data $UsersJson
+    $LanguageChoice = Read-Choice "Select language" @("1", "2", "3")
 
-    $LangChoice = Read-Choice `
-        -Prompt "`nSELECT YOUR CLI LANGUAGE`n(1) ENGLISH`n(2) ITALIANO`n(3) FRANCAIS" `
-        -Allowed @("1", "2", "3")
-
-    $script:Cli = switch ($LangChoice) {
+    $CliLanguage = switch ($LanguageChoice) {
         "1" { "english" }
         "2" { "italian" }
         "3" { "french" }
     }
 
-    $DateChoice = Read-Choice `
-        -Prompt "`nSELECT YOUR DATE FORMAT`n(1) EUROPE (DD/MM/YYYY)`n(2) USA (MM/DD/YYYY)`n(3) ASIA (YYYY/MM/DD)" `
-        -Allowed @("1", "2", "3")
+    Write-Host "`nSELECT YOUR DATE FORMAT"
+    Write-Host "(1) EUROPE (DD/MM/YYYY)"
+    Write-Host "(2) AMERICA (MM/DD/YYYY)"
+    Write-Host "(3) ASIA (YYYY/MM/DD)"
 
-    $script:Date = switch ($DateChoice) {
+    $DateChoice = Read-Choice "Select date format" @("1", "2", "3")
+
+    $DateFormat = switch ($DateChoice) {
         "1" { "eu" }
         "2" { "us" }
         "3" { "as" }
     }
 
     Preferences
-    Write-Configuration
+
+    return @{
+        Mail = $Mail
+        Api = $Api
+        ProxyList = $ProxyList
+        UserAgentList = $UserAgentList
+        Logs = $Logs
+        Database = $Database
+        Language = $CliLanguage
+        DateFormat = $DateFormat
+    }
 }
 
-# ------------------------------------------------------------
-# CONFIGURATION
-# ------------------------------------------------------------
+# --------------------------------------------------
+# CONFIGURATION FILE
+# --------------------------------------------------
 
 function Write-Configuration {
-    $Lines = @(
-        "; THIS FILE WAS GENERATED BY THE MR.HOLMES INSTALLER"
-        "; DO NOT CHANGE THE PARAMETER NAMES"
-        ""
-        "[Smtp]"
-        "status= $script:Status"
-        "email= $script:Email"
-        "password= $script:Password"
-        "destination= $script:Destination"
-        "server= $script:Server"
-        "port= $script:Port"
-        ""
-        "[Settings]"
-        "password= $script:Update_Password"
-        "api_key= $script:Api"
-        "proxy_list= $script:Proxy_List"
-        "useragent_list= $script:Useragent_List"
-        "show_logs= $script:Log_Session"
-        "database= $script:Token"
-        "language= $script:Cli"
-        "date_format= $script:Date"
-        "path= $RootPath"
-    )
+    param([hashtable]$Settings)
 
-    Write-Utf8File `
-        -Path $ConfigPath `
-        -Content ($Lines -join [Environment]::NewLine)
+    $Mail = $Settings.Mail
+
+    $Content = @"
+; Generated by the Mr.Holmes Windows Installer.
+; Do not change parameter names.
+
+[Smtp]
+status = $($Mail.status)
+email = $($Mail.email)
+password = $($Mail.password)
+destination = $($Mail.destination)
+server = $($Mail.server)
+port = $($Mail.port)
+
+[Settings]
+password = None
+api_key = $($Settings.Api)
+proxy_list = $($Settings.ProxyList)
+useragent_list = $($Settings.UserAgentList)
+show_logs = $($Settings.Logs)
+database = $($Settings.Database)
+language = $($Settings.Language)
+date_format = $($Settings.DateFormat)
+"@
+
+    Write-TextFile -Path $ConfigPath -Content $Content
 }
 
-# ------------------------------------------------------------
+# --------------------------------------------------
 # AUTOMATIC INSTALLATION
-# ------------------------------------------------------------
+# --------------------------------------------------
 
 function AutoInstaller {
     Write-Host "`nAUTO-INSTALLER MODE..." -ForegroundColor Cyan
-
-    Packet_Installer
 
     Write-JsonFile `
         -Path (Join-Path $RootPath "GUI\Credentials\Login.json") `
@@ -506,97 +568,88 @@ function AutoInstaller {
             }
         }
 
-    $script:Status = "Disabled"
-    $script:Email = "None"
-    $script:Password = "None"
-    $script:Destination = "None"
-    $script:Server = "None"
-    $script:Port = "None"
-
-    # Update functionality remains disabled until configured manually.
-    $script:Update_Password = "DISABLED_USE_MANUAL_REVIEWED_UPDATE"
-
-    $script:Api = "None"
-    $script:Proxy_List = "Proxies/Proxy_list.txt"
-    $script:Useragent_List = "Useragents/Useragent.txt"
-    $script:Log_Session = "False"
-    $script:Token = "False"
-    $script:Cli = "english"
-    $script:Date = "eu"
-
-    Write-Configuration
-
-    Write-Host "`nEMAIL-SERVER: DISABLED"
-    Write-Host "SHOW-LOGS: FALSE"
-    Write-Host "UPDATE-PASSWORD: DISABLED"
-    Write-Host "API-KEY: None"
-    Write-Host "PROXIES: DEFAULT"
-    Write-Host "CLI-LANGUAGE: ENGLISH"
-    Write-Host "GUI-LANGUAGE: ENGLISH"
-    Write-Host "GUI-THEME: LIGHT"
-    Write-Host "DATE-FORMAT: EUROPE"
-}
-
-# ------------------------------------------------------------
-# MAIN INSTALLER
-# ------------------------------------------------------------
-
-function Installer {
-    Write-Host "`nWELCOME TO THE MR.HOLMES INSTALLATION MANAGER" -ForegroundColor Green
-
-    $Decision = Read-Choice `
-        -Prompt "`nWOULD YOU LIKE TO BEGIN? (1) YES (2) NO" `
-        -Allowed @("1", "2")
-
-    if ($Decision -eq "2") {
-        Write-Host "Installation cancelled." -ForegroundColor Yellow
-        return $false
+    $Settings = @{
+        Mail = @{
+            status = "Disabled"
+            email = "None"
+            password = "None"
+            destination = "None"
+            server = "None"
+            port = "None"
+        }
+        Api = "None"
+        ProxyList = "Proxies/Proxy_list.txt"
+        UserAgentList = "Useragents/Useragent.txt"
+        Logs = "False"
+        Database = "False"
+        Language = "english"
+        DateFormat = "eu"
     }
 
-    $Mode = Read-Choice `
-        -Prompt "`nSELECT INSTALLATION MODE`n(1) MANUAL INSTALLATION`n(2) AUTOMATIC INSTALLATION" `
-        -Allowed @("1", "2")
+    Write-Configuration -Settings $Settings
+
+    Write-Host "Default configuration created." -ForegroundColor Green
+}
+
+# --------------------------------------------------
+# MAIN INSTALLER
+# --------------------------------------------------
+
+function Installer {
+    Banner
+
+    Write-Host "`nWELCOME TO THE MR.HOLMES INSTALLATION MANAGER" -ForegroundColor Green
+    Write-Host "(1) START INSTALLATION"
+    Write-Host "(2) EXIT"
+
+    $StartChoice = Read-Choice "Select option" @("1", "2")
+
+    if ($StartChoice -eq "2") {
+        Write-Host "`nInstallation cancelled." -ForegroundColor Yellow
+        return
+    }
+
+    Write-Host "`nSELECT INSTALLATION MODE"
+    Write-Host "(1) MANUAL INSTALLATION"
+    Write-Host "(2) AUTOMATIC INSTALLATION"
+
+    $Mode = Read-Choice "Select mode" @("1", "2")
+
+    Ensure-ProjectFolders
+
+    Packet_Installer
+    Install-PythonRequirements
 
     if ($Mode -eq "1") {
-        Packet_Installer
-        Mail_Options
-        Options
+        $Settings = Options
+        Write-Configuration -Settings $Settings
     }
     else {
         AutoInstaller
     }
 
-    Install-PythonRequirements
+    $DisplayPath = Join-Path $RootPath "Display\Display.txt"
+    Write-TextFile -Path $DisplayPath -Content "Desktop"
 
-    $DisplayFile = Join-Path $RootPath "Display\Display.txt"
-    Write-Utf8File -Path $DisplayFile -Content "Desktop"
+    Write-Host "`n----------------------------------------" -ForegroundColor Green
+    Write-Host "Mr.Holmes installation completed." -ForegroundColor Green
+    Write-Host "----------------------------------------" -ForegroundColor Green
 
-    Write-Host "`nINSTALLATION COMPLETED." -ForegroundColor Green
-    Write-Host "Project directory: $RootPath"
-    Write-Host "Configuration: $ConfigPath"
-
-    return $true
+    Write-Host "`nProject folder: $RootPath"
+    Write-Host "Display mode: Desktop"
 }
 
-# ------------------------------------------------------------
-# START
-# ------------------------------------------------------------
+# --------------------------------------------------
+# ENTRY POINT
+# --------------------------------------------------
 
 try {
-    Ensure-ProjectFolders
-    Set-Location -LiteralPath $RootPath
-
-    Banner
-
-    $Completed = Installer
-
-    if (-not $Completed) {
-        exit 0
-    }
+    Installer
 }
 catch {
-    Write-Host "`nINSTALLATION ERROR:" -ForegroundColor Red
-    Write-Host $_.Exception.Message -ForegroundColor Red
-    Write-Host "`nCheck the error above before trying again." -ForegroundColor Yellow
+    Write-Host "`nINSTALLATION FAILED" -ForegroundColor Red
+    Write-Host $_.Exception.Message -ForegroundColor Yellow
+
+    Write-Host "`nCheck the error above before trying again."
     exit 1
 }
